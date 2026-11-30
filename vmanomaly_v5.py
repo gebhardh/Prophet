@@ -55,9 +55,17 @@ def _label_fingerprint(labels: dict) -> str:
     return json.dumps(labels, sort_keys=True)
 
 
+def _escape_label_value(value) -> str:
+    """Maskiert Label-Werte gemäß Prometheus-Expositionsformat (\\, \", \\n)."""
+    return (str(value)
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n"))
+
+
 def _labels_to_promstr(labels: dict) -> str:
-    """Label-Dict → Prometheus-Expositions-String  key="val",... (sortiert)."""
-    return ",".join(f'{k}="{v}"' for k, v in sorted(labels.items()))
+    """Label-Dict → Prometheus-Expositions-String  key="val",... (sortiert, maskiert)."""
+    return ",".join(f'{k}="{_escape_label_value(v)}"' for k, v in sorted(labels.items()))
 
 
 def _build_holiday_df(holiday_config: dict) -> Optional[pd.DataFrame]:

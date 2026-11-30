@@ -14,8 +14,8 @@ queries:
     promql: "system_load5{host='ubuntu'}"
     description: "System Load"
 
-  - name: "mem_used_percent{host='ubuntu'}"
-    promql: "mem_used_percent"
+  - name: "mem_used_percent"
+    promql: "mem_used_percent{host='ubuntu'}"
     description: "Memory-Auslastung in %"
 
   - name: "netstat_tcp_established"
