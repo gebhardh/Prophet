@@ -2,7 +2,7 @@
 """
 VictoriaMetrics Anomaly Detection mit Facebook Prophet
 ======================================================
-Liest Metriken aus VictoriaMetrics (Cluster), trainiert je Zeitreihe ein
+Liest Metriken aus VictoriaMetrics (Single-Node/Cluster), trainiert je Zeitreihe ein
 Prophet-Modell und schreibt Anomalie-Scores zurück nach VictoriaMetrics.
 
 Verwendung:
@@ -121,7 +121,7 @@ def _build_holiday_df(holiday_config: dict) -> Optional[pd.DataFrame]:
 # ─── VictoriaMetrics Client ───────────────────────────────────────────────────
 
 class VMClient:
-    """Kommuniziert mit der VictoriaMetrics Cluster HTTP API."""
+    """Kommuniziert mit der VictoriaMetrics HTTP API (Single-Node oder Cluster)."""
 
     def __init__(self, config: dict):
         vm = config["victoriametrics"]

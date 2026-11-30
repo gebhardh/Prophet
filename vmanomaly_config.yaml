@@ -2,32 +2,36 @@
 # VictoriaMetrics Anomaly Detection – Konfigurationsdatei
 # ============================================================
 
-# VictoriaMetrics Verbindung (Cluster-Modus: getrennte URLs für Lesen/Schreiben)
+# VictoriaMetrics Verbindung
+# Single-Node: read_url = write_url = http://<host>:8428
+# Cluster:     read_url  = http://vmselect:8481/select/0/prometheus
+#              write_url = http://vminsert:8480/insert/0/prometheus
 victoriametrics:
-  read_url: "http://vmselect:8481/select/0/prometheus"   # vmselect
-  write_url: "http://vminsert:8480/insert/0/prometheus"  # vminsert
+  read_url: "http://q556d:8428"
+  write_url: "http://q556d:8428"
   timeout: 30                      # HTTP-Timeout in Sekunden
 
 # Anomalie-Erkennung: Abfrage-Konfiguration
+# Überwachte Hosts: q556, q556d, t480s (jeder Host ergibt eigene Zeitreihen/Modelle)
 queries:
   - name: "system_load5"
-    promql: "system_load5{host='ubuntu'}"
+    promql: 'system_load5{host=~"q556|q556d|t480s"}'
     description: "System Load"
 
   - name: "mem_used_percent"
-    promql: "mem_used_percent{host='ubuntu'}"
+    promql: 'mem_used_percent{host=~"q556|q556d|t480s"}'
     description: "Memory-Auslastung in %"
 
   - name: "netstat_tcp_established"
-    promql: "netstat_tcp_established{host='ubuntu'}"
+    promql: 'netstat_tcp_established{host=~"q556|q556d|t480s"}'
     description: "netstat_tcp_established"
 
   - name: "network_traffic_in"
-    promql: 'rate(net_bytes_recv{interface=~"wlp1s0|eth0|wlp4s0",host="ubuntu"})'
+    promql: 'rate(net_bytes_recv{interface=~"enp0s31f6|enp1s0|enx047bcb5f3425|wlp61s0",host=~"q556|q556d|t480s"})'
     description: "Netzwerk-Eingangsrate"
 
   - name: "network_traffic_sent"
-    promql: 'rate(net_bytes_sent{interface=~"wlp1s0|eth0|wlp4s0",host="ubuntu"})'
+    promql: 'rate(net_bytes_sent{interface=~"enp0s31f6|enp1s0|enx047bcb5f3425|wlp61s0",host=~"q556|q556d|t480s"})'
     description: "Netzwerk-Ausgangsrate"
 
 

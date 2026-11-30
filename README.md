@@ -1,6 +1,6 @@
 # VictoriaMetrics Anomalieerkennung mit Prophet
 
-Erkennt Anomalien in Zeitreihen aus **VictoriaMetrics** (Cluster-Modus) mit
+Erkennt Anomalien in Zeitreihen aus **VictoriaMetrics** (Single-Node oder Cluster) mit
 **Facebook Prophet** und schreibt die Ergebnisse als eigene Metriken zurück –
 zur Visualisierung in Grafana und für Alerting.
 
@@ -19,7 +19,7 @@ konfigurierte PromQL-Abfrage Folgendes:
    `training_lookback` (Standard 7 Tage) im Raster `training_step`.
 3. **Bewertung** – liegt ein Messwert außerhalb des Konfidenzbands
    (`interval_width`, Standard 99 %), gilt er als Anomalie.
-4. **Ausgabe** – Ergebnisse werden an *vminsert* geschrieben, Anomalien in
+4. **Ausgabe** – Ergebnisse werden nach VictoriaMetrics geschrieben, Anomalien in
    `anomalies.log` protokolliert und optional per Webhook (z. B. Alertmanager) gemeldet.
    Schlägt das Schreiben fehl, wird das Fenster im nächsten Durchlauf erneut
    bewertet (bis maximal `evaluation.max_catchup` rückwirkend).
@@ -46,7 +46,7 @@ pip install -r requirements.txt
 ```
 
 Voraussetzung: Python ≥ 3.9 und erreichbare VictoriaMetrics-Endpunkte
-(vmselect zum Lesen, vminsert zum Schreiben).
+(Single-Node: eine URL, Cluster: vmselect zum Lesen, vminsert zum Schreiben).
 
 ## Konfiguration
 
@@ -54,7 +54,7 @@ Alle Einstellungen stehen in [`vmanomaly_config.yaml`](vmanomaly_config.yaml):
 
 | Abschnitt | Inhalt |
 |---|---|
-| `victoriametrics` | `read_url` (vmselect), `write_url` (vminsert), `timeout` |
+| `victoriametrics` | `read_url` und `write_url` (Single-Node: beide `http://<host>:8428`; Cluster: vmselect/vminsert), `timeout` |
 | `queries` | Liste aus `name`, `promql`, `description` – eine Abfrage kann mehrere Zeitreihen liefern |
 | `model` | Prophet-Parameter: `interval_width`, Saisonalitäten, `changepoint_prior_scale`, `seasonality_prior_scale`, `training_lookback`, `training_step`, `retrain_interval`, optional `holidays` |
 | `scheduler` | `interval_minutes` – Abstand zwischen den Durchläufen |
