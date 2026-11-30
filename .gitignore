@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtuelle Umgebungen
+.venv/
+venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Laufzeit-Logs von vmanomaly.py (vmanomaly.log, anomalies.log)
+*.log
+
+# Lokale Geheimnisse / Overrides
+.env
+*.local.yaml
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store

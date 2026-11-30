@@ -1,0 +1,12 @@
+# Abhängigkeiten für vmanomaly.py und vmanomaly.ipynb
+# Installation:  pip install -r requirements.txt   (Python >= 3.9)
+
+prophet>=1.1
+pandas>=1.5
+numpy>=1.23
+requests>=2.28
+PyYAML>=6.0
+holidays>=0.25        # Feiertagsmodell (model.holidays in der Config)
+
+# Nur für das Prototyp-Notebook vm_anomaly_detection.ipynb (Plots):
+# matplotlib>=3.6
