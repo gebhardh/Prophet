@@ -2,8 +2,8 @@
 """
 VictoriaMetrics Anomaly Detection mit Facebook Prophet
 ======================================================
-Liest Metriken aus VictoriaMetrics, trainiert ein Prophet-Modell
-und schreibt Anomalie-Scores zurück nach VictoriaMetrics.
+Liest Metriken aus VictoriaMetrics (Cluster), trainiert je Zeitreihe ein
+Prophet-Modell und schreibt Anomalie-Scores zurück nach VictoriaMetrics.
 
 Verwendung:
     python vmanomaly.py --config vmanomaly_config.yaml
@@ -12,11 +12,12 @@ Verwendung:
 """
 
 import argparse
+import calendar
 import json
 import logging
 import math
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Optional
 
 import numpy as np
@@ -24,14 +25,11 @@ import pandas as pd
 import requests
 import yaml
 from prophet import Prophet
-from prophet.diagnostics import cross_validation, performance_metrics
 
-# Logging unterdrücken (Prophet ist sehr geschwätzig)
 import warnings
-import logging as prophet_log
 warnings.filterwarnings("ignore")
-prophet_log.getLogger("prophet").setLevel(logging.WARNING)
-prophet_log.getLogger("cmdstanpy").setLevel(logging.WARNING)
+logging.getLogger("prophet").setLevel(logging.WARNING)
+logging.getLogger("cmdstanpy").setLevel(logging.WARNING)
 
 
 # ─── Konfiguration ────────────────────────────────────────────────────────────
@@ -39,14 +37,11 @@ prophet_log.getLogger("cmdstanpy").setLevel(logging.WARNING)
 def load_config(path: str) -> dict:
     """Lädt die YAML-Konfigurationsdatei."""
     with open(path, "r") as f:
-        config = yaml.safe_load(f)
-    return config
+        return yaml.safe_load(f)
 
 
 def parse_duration(duration_str: str) -> timedelta:
-    """
-    Parst Dauer-Strings wie '7d', '2h', '30m', '60s'.
-    """
+    """Parst Dauer-Strings wie '7d', '2h', '30m', '60s'."""
     units = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
     unit = duration_str[-1].lower()
     value = int(duration_str[:-1])
@@ -55,38 +50,93 @@ def parse_duration(duration_str: str) -> timedelta:
     return timedelta(seconds=value * units[unit])
 
 
+def _label_fingerprint(labels: dict) -> str:
+    """Eindeutiger Schlüssel für eine Label-Kombination (stabile Sortierung)."""
+    return json.dumps(labels, sort_keys=True)
+
+
+def _escape_label_value(value) -> str:
+    """Maskiert Label-Werte gemäß Prometheus-Expositionsformat (\\, \", \\n)."""
+    return (str(value)
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n"))
+
+
+def _labels_to_promstr(labels: dict) -> str:
+    """Label-Dict → Prometheus-Expositions-String  key="val",... (sortiert, maskiert)."""
+    return ",".join(f'{k}="{_escape_label_value(v)}"' for k, v in sorted(labels.items()))
+
+
+def _build_holiday_df(holiday_config: dict) -> Optional[pd.DataFrame]:
+    """
+    Erstellt einen Holiday-DataFrame für Prophet aus der Konfiguration.
+
+    Unterstützt:
+      country  – ISO-3166-1-Code (z. B. "DE")
+      province – Bundesland-Kürzel (z. B. "BY" für Bayern)
+      custom   – Liste eigener Ereignisse mit name, dates, lower_window, upper_window
+    """
+    import holidays as hdays
+
+    rows: list[dict] = []
+    country  = holiday_config.get("country")
+    province = holiday_config.get("province")
+
+    if country:
+        now   = datetime.utcnow()
+        years = list(range(now.year - 3, now.year + 2))
+        kwargs: dict = {"years": years}
+        if province:
+            kwargs["subdiv"] = province
+        for date, name in hdays.country_holidays(country, **kwargs).items():
+            rows.append({"holiday": name, "ds": pd.Timestamp(date)})
+
+    for event in holiday_config.get("custom", []):
+        for ds_str in event.get("dates", []):
+            rows.append({
+                "holiday":      event["name"],
+                "ds":           pd.Timestamp(ds_str),
+                "lower_window": event.get("lower_window", 0),
+                "upper_window": event.get("upper_window", 0),
+            })
+
+    if not rows:
+        return None
+
+    df = pd.DataFrame(rows)
+    df["ds"] = pd.to_datetime(df["ds"]).dt.normalize()
+    return df
+
+
 # ─── VictoriaMetrics Client ───────────────────────────────────────────────────
 
 class VMClient:
-    """Kommuniziert mit der VictoriaMetrics HTTP API."""
+    """Kommuniziert mit der VictoriaMetrics Cluster HTTP API."""
 
     def __init__(self, config: dict):
-        self.base_url = config["victoriametrics"]["url"].rstrip("/")
-        self.timeout = config["victoriametrics"].get("timeout", 30)
+        vm = config["victoriametrics"]
+        self.read_url  = vm["read_url"].rstrip("/")   # vmselect
+        self.write_url = vm["write_url"].rstrip("/")  # vminsert
+        self.timeout   = vm.get("timeout", 30)
 
     def query_range(
         self,
         promql: str,
         start: datetime,
         end: datetime,
-        step: str = "5m"
-    ) -> pd.DataFrame:
+        step: str = "5m",
+    ) -> list[tuple[dict, pd.DataFrame]]:
         """
-        Führt eine range query durch und gibt einen DataFrame zurück.
-        Spalten: ds (float, Unix-Epoch UTC), y (float)
-        start/end werden als naive UTC-datetimes interpretiert.
+        Führt eine range query durch.
+        Gibt eine Liste von (labels, df) zurück – ein Eintrag pro Zeitreihe.
+        df-Spalten: ds_epoch (float, Unix-UTC), ds (datetime, naive UTC), y (float)
         """
-        url = f"{self.base_url}/api/v1/query_range"
-
-        # Sicher: naive datetime als UTC → Unix-Epoch (calendar.timegm statt timestamp())
-        import calendar
-        start_ts = calendar.timegm(start.timetuple())
-        end_ts   = calendar.timegm(end.timetuple())
-
+        url = f"{self.read_url}/api/v1/query_range"
         params = {
             "query": promql,
-            "start": start_ts,
-            "end":   end_ts,
+            "start": calendar.timegm(start.timetuple()),
+            "end":   calendar.timegm(end.timetuple()),
             "step":  step,
         }
 
@@ -96,79 +146,51 @@ class VMClient:
             data = resp.json()
         except requests.RequestException as e:
             logging.error(f"VictoriaMetrics-Abfrage fehlgeschlagen: {e}")
-            return pd.DataFrame()
+            return []
 
         if data.get("status") != "success":
             logging.error(f"API-Fehler: {data}")
-            return pd.DataFrame()
+            return []
 
         results = data.get("data", {}).get("result", [])
         if not results:
             logging.warning(f"Keine Daten für Query: {promql}")
-            return pd.DataFrame()
+            return []
 
-        # Mehrere Series aggregieren (Durchschnitt)
-        all_rows = []
+        series_list = []
         for series in results:
+            # __name__ und andere interne Labels (__*) herausfiltern –
+            # sie sind im Prometheus-Exposition-Format nicht als Label erlaubt
+            labels = {k: v for k, v in series.get("metric", {}).items()
+                      if not k.startswith("__")}
+            rows = []
             for ts, val in series["values"]:
                 try:
-                    all_rows.append({
-                        # Unix-Epoch direkt als Zahl speichern → kein TZ-Risiko
+                    rows.append({
                         "ds_epoch": float(ts),
                         "ds": datetime(1970, 1, 1) + timedelta(seconds=float(ts)),
                         "y": float(val),
-                        "labels": json.dumps(series.get("metric", {}))
                     })
                 except (ValueError, TypeError):
                     continue
+            if rows:
+                df = (pd.DataFrame(rows)
+                        .sort_values("ds_epoch")
+                        .reset_index(drop=True))
+                series_list.append((labels, df))
 
-        if not all_rows:
-            return pd.DataFrame()
-
-        df = pd.DataFrame(all_rows)
-
-        # Bei mehreren Label-Kombinationen: Durchschnitt pro Zeitpunkt
-        # ds_epoch (Unix-Float) als primären Zeitstempel mitführen
-        df = (df.groupby("ds_epoch")
-                .agg(y=("y", "mean"), ds=("ds", "first"))
-                .reset_index()
-                .sort_values("ds_epoch")
-                .reset_index(drop=True))
-        return df
-
-    def write_metric(self, metric_name: str, labels: dict, value: float, timestamp: datetime):
-        """
-        Schreibt eine Metrik via Prometheus remote write (Influx Line Protocol).
-        """
-        url = f"{self.base_url}/api/v1/import/prometheus"
-
-        label_str = ",".join(f'{k}="{v}"' for k, v in labels.items())
-        if label_str:
-            line = f"{metric_name}{{{label_str}}} {value} {int(timestamp.timestamp() * 1000)}"
-        else:
-            line = f"{metric_name} {value} {int(timestamp.timestamp() * 1000)}"
-
-        try:
-            resp = requests.post(
-                url,
-                data=line,
-                headers={"Content-Type": "text/plain"},
-                timeout=self.timeout
-            )
-            resp.raise_for_status()
-        except requests.RequestException as e:
-            logging.error(f"Schreiben nach VictoriaMetrics fehlgeschlagen: {e}")
+        return series_list
 
     def write_batch(self, lines: list[str]):
-        """Schreibt mehrere Metriken auf einmal."""
-        url = f"{self.base_url}/api/v1/import/prometheus"
+        """Schreibt mehrere Metriken auf einmal via Prometheus remote write."""
+        url = f"{self.write_url}/api/v1/import/prometheus"
         payload = "\n".join(lines)
         try:
             resp = requests.post(
                 url,
                 data=payload,
                 headers={"Content-Type": "text/plain"},
-                timeout=self.timeout
+                timeout=self.timeout,
             )
             resp.raise_for_status()
         except requests.RequestException as e:
@@ -184,31 +206,33 @@ class ProphetAnomalyDetector:
     """
 
     def __init__(self, model_config: dict):
-        self.interval_width = model_config.get("interval_width", 0.99)
-        self.yearly_seasonality = model_config.get("yearly_seasonality", False)
-        self.weekly_seasonality = model_config.get("weekly_seasonality", True)
-        self.daily_seasonality = model_config.get("daily_seasonality", True)
+        self.interval_width          = model_config.get("interval_width", 0.99)
+        self.yearly_seasonality      = model_config.get("yearly_seasonality", False)
+        self.weekly_seasonality      = model_config.get("weekly_seasonality", True)
+        self.daily_seasonality       = model_config.get("daily_seasonality", True)
         self.changepoint_prior_scale = model_config.get("changepoint_prior_scale", 0.05)
         self.seasonality_prior_scale = model_config.get("seasonality_prior_scale", 10.0)
-        self.zscore_threshold = 3.0
+        self.holiday_config          = model_config.get("holidays", {})
         self.model: Optional[Prophet] = None
 
     def train(self, df: pd.DataFrame) -> bool:
-        """
-        Trainiert das Prophet-Modell auf dem übergebenen DataFrame.
-        Erwartet Spalten: ds (datetime), y (float)
-        """
+        """Trainiert das Modell. Erwartet Spalten: ds (datetime), y (float)."""
         if df.empty or len(df) < 10:
             logging.warning("Zu wenige Datenpunkte für Prophet-Training (min. 10).")
             return False
 
-        # NaN und Inf bereinigen
         df = df.replace([np.inf, -np.inf], np.nan).dropna()
         if df.empty:
             logging.warning("DataFrame nach Bereinigung leer.")
             return False
 
         try:
+            holiday_df = _build_holiday_df(self.holiday_config) if self.holiday_config else None
+            if holiday_df is not None:
+                logging.info(
+                    f"Feiertagsmodell aktiv: {len(holiday_df)} Einträge "
+                    f"({holiday_df['holiday'].nunique()} Ereignisse)."
+                )
             self.model = Prophet(
                 interval_width=self.interval_width,
                 yearly_seasonality=self.yearly_seasonality,
@@ -216,65 +240,48 @@ class ProphetAnomalyDetector:
                 daily_seasonality=self.daily_seasonality,
                 changepoint_prior_scale=self.changepoint_prior_scale,
                 seasonality_prior_scale=self.seasonality_prior_scale,
+                holidays=holiday_df,
             )
             self.model.fit(df)
             logging.info(f"Prophet-Modell trainiert auf {len(df)} Datenpunkten.")
             return True
-
         except Exception as e:
             logging.error(f"Prophet-Training fehlgeschlagen: {e}")
             return False
 
     def predict(self, df: pd.DataFrame) -> pd.DataFrame:
-        """
-        Erstellt Prognosen für den übergebenen DataFrame.
-        Gibt DataFrame mit Anomalie-Flags zurück.
-        """
+        """Erstellt Prognosen und gibt DataFrame mit Anomalie-Flags zurück."""
         if self.model is None:
             raise RuntimeError("Modell wurde noch nicht trainiert.")
-
         if df.empty:
             return pd.DataFrame()
 
-        future = df[["ds"]].copy()
-        forecast = self.model.predict(future)
+        forecast = self.model.predict(df[["ds"]].copy())
 
-        # Ergebnisse zusammenführen
+        # Ergebnisse zusammenführen (ds_epoch mitziehen, falls vorhanden)
         result = forecast[["ds", "yhat", "yhat_lower", "yhat_upper"]].copy()
-        result = result.merge(df[["ds", "y"]], on="ds", how="left")
+        merge_cols = ["ds", "ds_epoch", "y"] if "ds_epoch" in df.columns else ["ds", "y"]
+        result = result.merge(df[merge_cols], on="ds", how="left")
 
-        # Anomalie-Flag: Außerhalb des Konfidenzintervalls
+        # Anomalie-Flag: Messwert außerhalb des Konfidenzbands
         result["anomaly"] = (
             (result["y"] < result["yhat_lower"]) |
             (result["y"] > result["yhat_upper"])
         )
 
-        # Abweichung in absoluten Werten
+        # Abweichung vom Prognosewert
         result["deviation"] = result["y"] - result["yhat"]
 
-        # Z-Score der Abweichung (normalisiert)
-        std = result["deviation"].std()
-        if std > 0:
-            result["zscore"] = (result["deviation"] / std).abs()
-        else:
-            result["zscore"] = 0.0
-
-        # Anomalie-Score (0.0 = normal, 1.0 = starke Anomalie)
-        result["anomaly_score"] = result["zscore"].apply(
-            lambda z: min(1.0, z / 10.0)
-        )
-
-        # Zusatz: Z-Score-basierte Anomalie (zweite Methode)
-        result["anomaly_zscore"] = result["zscore"] > self.zscore_threshold
+        # Anomalie-Score: normalisierte Distanz von yhat zur Bandgrenze
+        # 0.0 = Wert liegt auf der Prognose (yhat)
+        # 1.0 = Wert liegt genau auf der Bandgrenze  ↔  anomaly = True
+        half_band = ((result["yhat_upper"] - result["yhat_lower"]) / 2).clip(lower=1e-9)
+        result["anomaly_score"] = (result["deviation"].abs() / half_band).clip(upper=1.0)
 
         return result
 
     def detect(self, train_df: pd.DataFrame, eval_df: pd.DataFrame) -> pd.DataFrame:
-        """
-        Kombinierter Aufruf: Training + Vorhersage + Anomalie-Erkennung.
-        train_df: historische Daten (Training)
-        eval_df:  aktuelle Daten (Auswertung)
-        """
+        """Training + Vorhersage in einem Schritt."""
         if not self.train(train_df):
             return pd.DataFrame()
         return self.predict(eval_df)
@@ -286,26 +293,20 @@ class AlertManager:
     """Verwaltet und versendet Anomalie-Alerts."""
 
     def __init__(self, config: dict):
-        self.alert_config = config.get("alerting", {})
-        self.enabled = self.alert_config.get("enabled", True)
-        self.log_anomalies = self.alert_config.get("log_anomalies", True)
-        self.log_file = self.alert_config.get("log_file", "anomalies.log")
+        self.alert_config   = config.get("alerting", {})
+        self.enabled        = self.alert_config.get("enabled", True)
+        self.log_anomalies  = self.alert_config.get("log_anomalies", True)
+        self.log_file       = self.alert_config.get("log_file", "anomalies.log")
         self.webhook_config = self.alert_config.get("webhook", {})
 
     def process(self, query_name: str, result: pd.DataFrame):
         """Verarbeitet Anomalien aus einem Erkennungs-Ergebnis."""
         if not self.enabled or result.empty:
             return
-
-        anomalies = result[result["anomaly"] == True]
-        if anomalies.empty:
-            return
-
-        for _, row in anomalies.iterrows():
+        for _, row in result[result["anomaly"] == True].iterrows():
             self._handle_anomaly(query_name, row)
 
     def _handle_anomaly(self, query_name: str, row: pd.Series):
-        """Verarbeitet eine einzelne Anomalie."""
         msg = (
             f"[ANOMALIE] {query_name} | "
             f"Zeit: {row['ds']} | "
@@ -315,15 +316,12 @@ class AlertManager:
             f"Score: {row.get('anomaly_score', 0):.3f}"
         )
         logging.warning(msg)
-
         if self.log_anomalies:
             self._write_log(msg)
-
         if self.webhook_config.get("enabled", False):
             self._send_webhook(query_name, row)
 
     def _write_log(self, msg: str):
-        """Schreibt Anomalie in Logdatei."""
         try:
             with open(self.log_file, "a") as f:
                 f.write(msg + "\n")
@@ -331,26 +329,25 @@ class AlertManager:
             logging.error(f"Log-Schreiben fehlgeschlagen: {e}")
 
     def _send_webhook(self, query_name: str, row: pd.Series):
-        """Sendet Alert an Webhook (z. B. Alertmanager)."""
         payload = [{
             "labels": {
                 "alertname": "VMAnomaly",
-                "query": query_name,
-                "severity": "warning"
+                "query":     query_name,
+                "severity":  "warning",
             },
             "annotations": {
                 "summary": f"Anomalie in {query_name}",
                 "description": (
                     f"Wert {row['y']:.4f} außerhalb des erwarteten Bereichs "
                     f"[{row['yhat_lower']:.4f}, {row['yhat_upper']:.4f}]"
-                )
-            }
+                ),
+            },
         }]
         try:
             requests.post(
                 self.webhook_config["url"],
                 json=payload,
-                timeout=self.webhook_config.get("timeout", 10)
+                timeout=self.webhook_config.get("timeout", 10),
             )
         except requests.RequestException as e:
             logging.error(f"Webhook-Versand fehlgeschlagen: {e}")
@@ -359,98 +356,106 @@ class AlertManager:
 # ─── Hauptprogramm ────────────────────────────────────────────────────────────
 
 class VMAnomalyDetection:
-    """Hauptklasse – orchestriert alle Komponenten."""
+    """Orchestriert VMClient, ProphetAnomalyDetector und AlertManager."""
 
     def __init__(self, config: dict, dry_run: bool = False):
-        self.config = config
-        self.dry_run = dry_run
-        self.vm = VMClient(config)
-        self.alert_manager = AlertManager(config)
-        self.model_config = config.get("model", {})
-        self.writer_config = config.get("writer", {})
-        self.queries = config.get("queries", [])
-
-        # Zeiträume parsen
+        self.config         = config
+        self.dry_run        = dry_run
+        self.vm             = VMClient(config)
+        self.alert_manager  = AlertManager(config)
+        self.model_config   = config.get("model", {})
+        self.writer_config  = config.get("writer", {})
+        self.queries        = config.get("queries", [])
         self.training_lookback = parse_duration(
             self.model_config.get("training_lookback", "7d")
         )
 
     def run_once(self):
         """Führt einen einzelnen Erkennungs-Durchlauf durch."""
-        import calendar, time as _time
-        now_epoch    = _time.time()                                    # UTC Unix-Epoch
-        now          = datetime(1970, 1, 1) + timedelta(seconds=now_epoch)  # naive UTC
-        train_start  = now - self.training_lookback
-        train_end    = now - timedelta(minutes=5)
-        eval_start   = train_end
-        eval_end     = now
+        now_epoch   = time.time()
+        now         = datetime(1970, 1, 1) + timedelta(seconds=now_epoch)
+        train_start = now - self.training_lookback
+        train_end   = now - timedelta(minutes=5)
+        eval_start  = train_end
+        eval_end    = now
 
-        logging.info(f"Starte Anomalie-Erkennung | "
-                     f"Training: {train_start:%Y-%m-%d %H:%M} → {train_end:%H:%M} | "
-                     f"Eval: {eval_start:%H:%M} → {eval_end:%H:%M}")
+        logging.info(
+            f"Starte Anomalie-Erkennung | "
+            f"Training: {train_start:%Y-%m-%d %H:%M} → {train_end:%H:%M} | "
+            f"Eval: {eval_start:%H:%M} → {eval_end:%H:%M}"
+        )
 
         output_lines = []
 
         for query_cfg in self.queries:
-            name = query_cfg["name"]
+            name   = query_cfg["name"]
             promql = query_cfg["promql"]
-            desc = query_cfg.get("description", name)
-
+            desc   = query_cfg.get("description", name)
             logging.info(f"Verarbeite: {desc} ({name})")
 
-            # Trainingsdaten laden
-            train_df = self.vm.query_range(promql, train_start, train_end)
-            if train_df.empty:
+            # Jede Query liefert eine Liste von (labels, df) – eine pro Zeitreihe
+            train_series = self.vm.query_range(promql, train_start, train_end)
+            if not train_series:
                 logging.warning(f"Keine Trainingsdaten für '{name}' – überspringe.")
                 continue
 
-            # Eval-Daten laden
-            eval_df = self.vm.query_range(promql, eval_start, eval_end)
-            if eval_df.empty:
+            eval_series = self.vm.query_range(promql, eval_start, eval_end)
+            if not eval_series:
                 logging.warning(f"Keine Eval-Daten für '{name}' – überspringe.")
                 continue
 
-            # Anomalie-Erkennung
-            detector = ProphetAnomalyDetector(self.model_config)
-            result = detector.detect(train_df, eval_df)
+            # Serien per Label-Fingerprint paaren
+            train_by_fp = {_label_fingerprint(lbl): (lbl, df) for lbl, df in train_series}
+            eval_by_fp  = {_label_fingerprint(lbl): (lbl, df) for lbl, df in eval_series}
+            common_fps  = set(train_by_fp) & set(eval_by_fp)
 
-            if result.empty:
-                continue
+            logging.info(
+                f"  {len(train_series)} Train- / {len(eval_series)} Eval-Serien, "
+                f"{len(common_fps)} gemeinsame."
+            )
 
-            # Anomalien ausgeben
-            n_anomalies = result["anomaly"].sum()
-            logging.info(f"'{name}': {n_anomalies}/{len(result)} Anomalien erkannt.")
+            for fp in common_fps:
+                metric_labels, train_df = train_by_fp[fp]
+                _,             eval_df  = eval_by_fp[fp]
+                label_str = _labels_to_promstr(metric_labels)
 
-            # Alerts verarbeiten
-            self.alert_manager.process(name, result)
+                detector = ProphetAnomalyDetector(self.model_config)
+                result   = detector.detect(train_df, eval_df)
 
-            # Ergebnisse nach VictoriaMetrics schreiben
-            if self.writer_config.get("enabled", True) and not self.dry_run:
-                prefix = self.writer_config.get("metric_prefix", "vmanomaly")
-                for _, row in result.iterrows():
-                    # Unix-Epoch direkt aus ds_epoch – kein TZ-Risiko
-                    ts_ms = int(row.get("ds_epoch", 0) * 1000)
-                    labels = f'query="{name}"'
+                if result.empty:
+                    continue
 
-                    # Anomalie-Flag (0 oder 1)
-                    output_lines.append(
-                        f'{prefix}_anomaly{{{labels}}} '
-                        f'{1 if row["anomaly"] else 0} {ts_ms}'
-                    )
-                    # Anomalie-Score (0.0 – 1.0)
-                    score = row.get("anomaly_score", 0.0)
-                    if not math.isnan(score):
+                n_anomalies = result["anomaly"].sum()
+                logging.info(
+                    f"  {{{label_str}}}: {n_anomalies}/{len(result)} Anomalien erkannt."
+                )
+
+                self.alert_manager.process(f"{name}{{{label_str}}}", result)
+
+                if self.writer_config.get("enabled", True) and not self.dry_run:
+                    prefix       = self.writer_config.get("metric_prefix", "vmanomaly")
+                    write_labels = _labels_to_promstr({**metric_labels, "query": name})
+
+                    for _, row in result.iterrows():
+                        ts_ms = int(row.get("ds_epoch", 0) * 1000)
+
                         output_lines.append(
-                            f'{prefix}_score{{{labels}}} {score:.6f} {ts_ms}'
+                            f'{prefix}_anomaly{{{write_labels}}} '
+                            f'{1 if row["anomaly"] else 0} {ts_ms}'
                         )
-                    # Abweichung vom Erwartungswert
-                    dev = row.get("deviation", 0.0)
-                    if not math.isnan(dev):
-                        output_lines.append(
-                            f'{prefix}_deviation{{{labels}}} {dev:.6f} {ts_ms}'
-                        )
+                        for col, metric in [
+                            ("anomaly_score", "score"),
+                            ("deviation",     "deviation"),
+                            ("yhat",          "yhat"),
+                            ("yhat_lower",    "yhat_lower"),
+                            ("yhat_upper",    "yhat_upper"),
+                        ]:
+                            val = row.get(col, float("nan"))
+                            if not math.isnan(val):
+                                output_lines.append(
+                                    f'{prefix}_{metric}{{{write_labels}}} {val:.6f} {ts_ms}'
+                                )
 
-        # Batch-Schreiben
         if output_lines and not self.dry_run:
             self.vm.write_batch(output_lines)
             logging.info(f"{len(output_lines)} Metriken nach VictoriaMetrics geschrieben.")
@@ -465,7 +470,6 @@ class VMAnomalyDetection:
                 self.run_once()
             except Exception as e:
                 logging.error(f"Fehler im Hauptdurchlauf: {e}", exc_info=True)
-
             logging.info(f"Nächste Ausführung in {interval_minutes} Minuten...")
             time.sleep(interval_minutes * 60)
 
@@ -475,8 +479,8 @@ class VMAnomalyDetection:
 def setup_logging(config: dict):
     """Konfiguriert das Logging."""
     log_config = config.get("logging", {})
-    level = getattr(logging, log_config.get("level", "INFO").upper(), logging.INFO)
-    fmt = log_config.get("format", "%(asctime)s [%(levelname)s] %(message)s")
+    level    = getattr(logging, log_config.get("level", "INFO").upper(), logging.INFO)
+    fmt      = log_config.get("format", "%(asctime)s [%(levelname)s] %(message)s")
     log_file = log_config.get("file", None)
 
     handlers = [logging.StreamHandler()]
@@ -493,21 +497,20 @@ def main():
     parser.add_argument(
         "--config", "-c",
         default="vmanomaly_config.yaml",
-        help="Pfad zur Konfigurationsdatei (default: vmanomaly_config.yaml)"
+        help="Pfad zur Konfigurationsdatei (default: vmanomaly_config.yaml)",
     )
     parser.add_argument(
         "--once",
         action="store_true",
-        help="Nur einmal ausführen, dann beenden"
+        help="Nur einmal ausführen, dann beenden",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Keine Daten nach VictoriaMetrics schreiben"
+        help="Keine Daten nach VictoriaMetrics schreiben",
     )
     args = parser.parse_args()
 
-    # Konfiguration laden
     config = load_config(args.config)
     setup_logging(config)
 
