@@ -9,14 +9,20 @@ zur Visualisierung in Grafana und für Alerting.
 Bei jedem Durchlauf (standardmäßig alle 5 Minuten) passiert für jede
 konfigurierte PromQL-Abfrage Folgendes:
 
-1. **Daten laden** – Trainingsdaten (`training_lookback`, Standard 7 Tage) und
-   die letzten 5 Minuten im 5-Minuten-Raster von *vmselect*.
-2. **Training** – pro Zeitreihe (= Label-Kombination) wird ein eigenes
-   Prophet-Modell mit Tages-/Wochen-Saisonalität und optionalen Feiertagen trainiert.
-3. **Bewertung** – liegt der Messwert außerhalb des Konfidenzbands
+1. **Neue Werte laden** – lückenlos der Zeitraum seit dem letzten Durchlauf
+   im Raster `evaluation.step` (Standard 1 Minute → 5 Punkte pro Durchlauf),
+   um `evaluation.delay` verzögert, damit VictoriaMetrics die Daten schon hat.
+2. **Modelle bereitstellen** – pro Zeitreihe (= Label-Kombination) wird ein
+   Prophet-Modell mit Tages-/Wochen-Saisonalität und optionalen Feiertagen
+   im Speicher gehalten. Neu trainiert wird nur für neue Zeitreihen und
+   spätestens alle `model.retrain_interval` (Standard 1 Stunde), auf
+   `training_lookback` (Standard 7 Tage) im Raster `training_step`.
+3. **Bewertung** – liegt ein Messwert außerhalb des Konfidenzbands
    (`interval_width`, Standard 99 %), gilt er als Anomalie.
 4. **Ausgabe** – Ergebnisse werden an *vminsert* geschrieben, Anomalien in
    `anomalies.log` protokolliert und optional per Webhook (z. B. Alertmanager) gemeldet.
+   Schlägt das Schreiben fehl, wird das Fenster im nächsten Durchlauf erneut
+   bewertet (bis maximal `evaluation.max_catchup` rückwirkend).
 
 ### Geschriebene Metriken
 
@@ -50,8 +56,9 @@ Alle Einstellungen stehen in [`vmanomaly_config.yaml`](vmanomaly_config.yaml):
 |---|---|
 | `victoriametrics` | `read_url` (vmselect), `write_url` (vminsert), `timeout` |
 | `queries` | Liste aus `name`, `promql`, `description` – eine Abfrage kann mehrere Zeitreihen liefern |
-| `model` | Prophet-Parameter: `interval_width`, Saisonalitäten, `changepoint_prior_scale`, `seasonality_prior_scale`, `training_lookback`, optional `holidays` |
+| `model` | Prophet-Parameter: `interval_width`, Saisonalitäten, `changepoint_prior_scale`, `seasonality_prior_scale`, `training_lookback`, `training_step`, `retrain_interval`, optional `holidays` |
 | `scheduler` | `interval_minutes` – Abstand zwischen den Durchläufen |
+| `evaluation` | `step` (Raster der bewerteten Punkte), `delay` (Verzögerung), `max_catchup` (maximal nachgeholter Zeitraum) |
 | `alerting` | Anomalie-Logdatei und Webhook |
 | `writer` | Zurückschreiben an/aus, `metric_prefix` |
 | `logging` | Log-Level, Format, Datei |

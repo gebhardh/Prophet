@@ -50,6 +50,11 @@ model:
 
   # Trainings-Zeitraum (historische Daten)
   training_lookback: "7d"          # Wie weit zurück Daten geladen werden
+  training_step: "5m"              # Auflösung der Trainingsdaten
+
+  # Wie oft die Modelle neu trainiert werden. Dazwischen werden die
+  # zwischengespeicherten Modelle nur zur Bewertung neuer Werte genutzt.
+  retrain_interval: "1h"
 
   # Feiertage & besondere Ereignisse (Prophet lernt deren Effekt automatisch)
   # Ohne diesen Block wird kein Feiertagsmodell verwendet.
@@ -75,6 +80,13 @@ model:
 scheduler:
   # Wie oft wird die Anomalie-Erkennung ausgeführt?
   interval_minutes: 5
+
+# Bewertung neuer Messwerte
+# Jeder Durchlauf bewertet lückenlos den Zeitraum seit dem letzten Durchlauf.
+evaluation:
+  step: "1m"          # Auflösung der bewerteten Punkte (5 min Intervall → 5 Punkte)
+  delay: "1m"         # Verzögerung, damit VictoriaMetrics die Daten schon hat
+  max_catchup: "1h"   # Maximal nachgeholter Zeitraum nach Ausfall/Schreibfehler
 
 # Alerting
 alerting:
