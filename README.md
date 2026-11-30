@@ -78,7 +78,7 @@ Jupyter ausführen – es enthält denselben Code mit eingebetteter Konfiguratio
 (*Dashboards → New → Import*) und die VictoriaMetrics-Datenquelle auswählen.
 Panels: Messwert mit Prognose und Konfidenzband, Anomalie-Score,
 Anomalie-Flag, Abweichung und Anzahl der Anomalien im Zeitraum.
-Filter über die Variablen `query_name` und `instance`.
+Filter über die Variablen `query_name` und `host`.
 
 ## Weitere Dateien
 

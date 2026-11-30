@@ -78,13 +78,13 @@
           "uid": "${datasource}"
         },
         "enable": true,
-        "expr": "vmanomaly_anomaly{query=~\"$query_name\",instance=~\"$instance\"} == 1",
+        "expr": "vmanomaly_anomaly{query=~\"$query_name\",host=~\"$host\"} == 1",
         "hide": false,
         "iconColor": "red",
         "name": "Anomalien",
         "step": "60s",
         "titleFormat": "Anomalie: {{query}}",
-        "tagKeys": "query,host,instance"
+        "tagKeys": "query,host"
       }
     ]
   },
@@ -130,16 +130,17 @@
         "sort": 1
       },
       {
-        "name": "instance",
-        "label": "Instance",
+        "name": "host",
+        "label": "Host",
+        "allValue": ".*",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(vmanomaly_score{query=~\"$query_name\"}, instance)",
+        "definition": "label_values(vmanomaly_score{query=~\"$query_name\"}, host)",
         "query": {
-          "query": "label_values(vmanomaly_score{query=~\"$query_name\"}, instance)",
+          "query": "label_values(vmanomaly_score{query=~\"$query_name\"}, host)",
           "refId": "StandardVariableQuery"
         },
         "current": {
@@ -387,7 +388,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "vmanomaly_yhat_lower{query=~\"$query_name\",instance=~\"$instance\"}",
+          "expr": "vmanomaly_yhat_lower{query=~\"$query_name\",host=~\"$host\"}",
           "legendFormat": "yhat_lower – {{query}}",
           "interval": ""
         },
@@ -397,7 +398,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "vmanomaly_yhat_upper{query=~\"$query_name\",instance=~\"$instance\"}",
+          "expr": "vmanomaly_yhat_upper{query=~\"$query_name\",host=~\"$host\"}",
           "legendFormat": "yhat_upper – {{query}}",
           "interval": ""
         },
@@ -407,7 +408,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "vmanomaly_yhat{query=~\"$query_name\",instance=~\"$instance\"}",
+          "expr": "vmanomaly_yhat{query=~\"$query_name\",host=~\"$host\"}",
           "legendFormat": "Prognose – {{query}}",
           "interval": ""
         },
@@ -417,7 +418,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "vmanomaly_yhat{query=~\"$query_name\",instance=~\"$instance\"} + vmanomaly_deviation{query=~\"$query_name\",instance=~\"$instance\"}",
+          "expr": "vmanomaly_yhat{query=~\"$query_name\",host=~\"$host\"} + vmanomaly_deviation{query=~\"$query_name\",host=~\"$host\"}",
           "legendFormat": "Messwert – {{query}}",
           "interval": ""
         }
@@ -518,7 +519,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "vmanomaly_score{query=~\"$query_name\",instance=~\"$instance\"}",
+          "expr": "vmanomaly_score{query=~\"$query_name\",host=~\"$host\"}",
           "legendFormat": "Score – {{query}}"
         }
       ]
@@ -630,7 +631,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "vmanomaly_anomaly{query=~\"$query_name\",instance=~\"$instance\"}",
+          "expr": "vmanomaly_anomaly{query=~\"$query_name\",host=~\"$host\"}",
           "legendFormat": "{{query}}"
         }
       ]
@@ -721,7 +722,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "vmanomaly_deviation{query=~\"$query_name\",instance=~\"$instance\"}",
+          "expr": "vmanomaly_deviation{query=~\"$query_name\",host=~\"$host\"}",
           "legendFormat": "Abweichung – {{query}}"
         }
       ]
@@ -790,7 +791,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum_over_time(vmanomaly_anomaly{query=~\"$query_name\",instance=~\"$instance\"}[$__range])",
+          "expr": "sum_over_time(vmanomaly_anomaly{query=~\"$query_name\",host=~\"$host\"}[$__range])",
           "legendFormat": "{{query}}",
           "instant": true
         }
