@@ -56,9 +56,6 @@ Alle Einstellungen stehen in [`vmanomaly_config.yaml`](vmanomaly_config.yaml):
 | `writer` | Zurückschreiben an/aus, `metric_prefix` |
 | `logging` | Log-Level, Format, Datei |
 
-> Hinweis: `model.forecast_horizon` und `scheduler.start` stehen in der
-> Config, werden vom Code derzeit aber nicht ausgewertet.
-
 ## Verwendung
 
 ```bash

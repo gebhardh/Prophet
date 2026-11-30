@@ -51,9 +51,6 @@ model:
   # Trainings-Zeitraum (historische Daten)
   training_lookback: "7d"          # Wie weit zurück Daten geladen werden
 
-  # Prognose-Horizont für zukünftige Punkte
-  forecast_horizon: "1h"
-
   # Feiertage & besondere Ereignisse (Prophet lernt deren Effekt automatisch)
   # Ohne diesen Block wird kein Feiertagsmodell verwendet.
   #
@@ -78,9 +75,6 @@ model:
 scheduler:
   # Wie oft wird die Anomalie-Erkennung ausgeführt?
   interval_minutes: 5
-
-  # Wann beginnt die Ausführung (now = sofort)
-  start: "now"
 
 # Alerting
 alerting:
